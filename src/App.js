@@ -1,6 +1,6 @@
 // src/App.js
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   MapContainer,
   TileLayer,
@@ -8,10 +8,15 @@ import {
   Tooltip,
   LayersControl,
   useMapEvents,
+  useMap,
 } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
+import L from "leaflet";
+import "leaflet.heat";
+import { useLeafletContext } from "@react-leaflet/core";
 
 const { BaseLayer } = LayersControl;
+const { Overlay } = LayersControl;
 
 // Dummy bloom data with lat, lon, NDVI, fluorescence, date, species
 const bloomData = [
@@ -44,6 +49,47 @@ function ZoomLevelDisplay({ setZoomLevel }) {
   useMapEvents({
     zoomend: (e) => setZoomLevel(e.target.getZoom()),
   });
+  return null;
+}
+
+// Heatmap layer component using leaflet.heat
+function HeatmapLayer({ points, options }) {
+  const context = useLeafletContext();
+  const heatRef = useRef(null);
+
+  // Mount into the current layer container (LayersControl overlay) if available
+  useEffect(() => {
+    const container = context.layerContainer || context.map;
+    heatRef.current = L.heatLayer(points, options);
+    container.addLayer(heatRef.current);
+    return () => {
+      if (heatRef.current) {
+        container.removeLayer(heatRef.current);
+        heatRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Update points efficiently
+  useEffect(() => {
+    if (heatRef.current) {
+      heatRef.current.setLatLngs(points);
+    }
+  }, [points]);
+
+  // Rebuild layer if options change
+  useEffect(() => {
+    const container = context.layerContainer || context.map;
+    if (heatRef.current) {
+      container.removeLayer(heatRef.current);
+    }
+    heatRef.current = L.heatLayer(points, options);
+    container.addLayer(heatRef.current);
+    return () => {};
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [options]);
+
   return null;
 }
 
@@ -103,6 +149,32 @@ function ZoomLevelDisplay({ setZoomLevel }) {
     return null;
   };
 
+  // Build heatmap points [lat, lon, intensity]
+  const heatPoints = useMemo(() => {
+    return filteredData.map(({ lat, lon, ndvi, fluorescence }) => {
+      const raw = layer === "NDVI" ? ndvi : fluorescence;
+      // Clamp intensity to [0, 1]
+      const intensity = Math.max(0, Math.min(1, raw));
+      return [lat, lon, intensity];
+    });
+  }, [filteredData, layer]);
+
+  // Heatmap visual style similar to screenshot (blue→green→yellow→red)
+  const heatOptions = useMemo(() => ({
+    radius: 28,
+    blur: 35,
+    maxZoom: 17,
+    minOpacity: 0.25,
+    gradient: {
+      0.0: "#2a3bd6",   // deep blue
+      0.25: "#1ec9ff", // cyan
+      0.45: "#35d04a", // green
+      0.65: "#ffd60a", // yellow
+      0.85: "#ff7a00", // orange
+      1.0: "#ff2d12",  // red
+    },
+  }), []);
+
   return (
     <div style={{ padding: "1rem", fontFamily: "Arial, sans-serif" }}>
       <h2>Global Plant Blooming Events Tracker</h2>
@@ -159,35 +231,42 @@ function ZoomLevelDisplay({ setZoomLevel }) {
               attribution="&copy; OpenTopoMap contributors"
             />
           </BaseLayer>
+          {/* Overlays */}
+          <Overlay checked name="Heatmap">
+            <HeatmapLayer points={heatPoints} options={heatOptions} />
+          </Overlay>
+          <Overlay name="Circles">
+            <>
+              {filteredData.map(({ id, lat, lon, ndvi, fluorescence, species, status }) => {
+                const value = layer === "NDVI" ? ndvi : fluorescence;
+                const color = layer === "NDVI" ? getNDVIColor(value) : getFluorescenceColor(value);
+                const radius = Math.max(5, value * 20);
+
+                return (
+                  <CircleMarker
+                    key={id}
+                    center={[lat, lon]}
+                    radius={radius}
+                    fillColor={color}
+                    stroke={true}
+                    color={statusColor[status]}
+                    weight={2}
+                    fillOpacity={0.7}
+                  >
+                    <Tooltip direction="top" offset={[0, -10]} opacity={0.9}>
+                      <div>
+                        <strong>{species}</strong> <br />
+                        Layer: {layer} <br />
+                        Intensity: {(value * 100).toFixed(1)}% <br />
+                        Status: {status}
+                      </div>
+                    </Tooltip>
+                  </CircleMarker>
+                );
+              })}
+            </>
+          </Overlay>
         </LayersControl>
-
-        {filteredData.map(({ id, lat, lon, ndvi, fluorescence, species, status }) => {
-          const value = layer === "NDVI" ? ndvi : fluorescence;
-          const color = layer === "NDVI" ? getNDVIColor(value) : getFluorescenceColor(value);
-          const radius = Math.max(5, value * 20);
-
-          return (
-            <CircleMarker
-              key={id}
-              center={[lat, lon]}
-              radius={radius}
-              fillColor={color}
-              stroke={true}
-              color={statusColor[status]}
-              weight={2}
-              fillOpacity={0.7}
-            >
-              <Tooltip direction="top" offset={[0, -10]} opacity={0.9}>
-                <div>
-                  <strong>{species}</strong> <br />
-                  Layer: {layer} <br />
-                  Intensity: {(value * 100).toFixed(1)}% <br />
-                  Status: {status}
-                </div>
-              </Tooltip>
-            </CircleMarker>
-          );
-        })}
       </MapContainer>
 
       <div style={{ marginTop: "1rem", display: "flex", justifyContent: "space-between" }}>
